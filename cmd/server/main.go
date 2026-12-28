@@ -5,6 +5,7 @@ import (
 	"github.com/donseba/expronaut"
 	"github.com/donseba/go-htmx"
 	"github.com/donseba/go-htmx/sse"
+	"html"
 	"log"
 	"math/rand"
 	"net/http"
@@ -64,7 +65,7 @@ func (a *App) Calc(w http.ResponseWriter, r *http.Request) {
 	out, err := expronaut.Evaluate(ctx, in)
 	if err != nil {
 		h.TriggerError(fmt.Sprintf("error: %v", err))
-		_, _ = h.Write([]byte(fmt.Sprint(out)))
+		_, _ = h.Write([]byte{})
 		return
 	}
 
@@ -72,7 +73,7 @@ func (a *App) Calc(w http.ResponseWriter, r *http.Request) {
 
 	h.TriggerInfo(fmt.Sprintf("calculation took %d us", calcTime))
 
-	_, _ = h.Write([]byte(fmt.Sprint(out)))
+	_, _ = h.Write([]byte(html.EscapeString(fmt.Sprint(out))))
 }
 
 func (a *App) SSE(w http.ResponseWriter, r *http.Request) {

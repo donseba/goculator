@@ -1,26 +1,27 @@
 package expronaut
 
-import "fmt"
+import (
+	"fmt"
+	"unicode/utf8"
+)
 
 type TokenType string
 
 const (
-	TokenTypeEOF TokenType = "EOF"
-
-	TokenTypeInt       TokenType = "INT"
-	TokenTypeFloat     TokenType = "FLOAT"
-	TokenTypeParenLeft TokenType = "PAREN_LEFT"
-
-	TokenTypeParenRight TokenType = "PAREN_RIGHT"
-	TokenTypeIllegal    TokenType = "ILLEGAL"
-	TokenTypeString     TokenType = "STRING"
-	TokenTypeVariable   TokenType = "VARIABLE"
-	TokenTypeFunction   TokenType = "FUNCTION"
-	TokenTypeArray      TokenType = "ARRAY"
-	TokenTypeArrayStart TokenType = "ARRAY_START"
-	TokenTypeArrayEnd   TokenType = "ARRAY_END"
-	TokenTypeComma      TokenType = "COMMA"
-
+	TokenTypeEOF                TokenType = "EOF"
+	TokenTypeIllegal            TokenType = "ILLEGAL"
+	TokenTypeParenLeft          TokenType = "PAREN_LEFT"
+	TokenTypeParenRight         TokenType = "PAREN_RIGHT"
+	TokenTypeInt                TokenType = "INT"
+	TokenTypeFloat              TokenType = "FLOAT"
+	TokenTypeString             TokenType = "STRING"
+	TokenTypeVariable           TokenType = "VARIABLE"
+	TokenTypeFunction           TokenType = "FUNCTION"
+	TokenTypeArray              TokenType = "ARRAY"
+	TokenTypeArrayStart         TokenType = "ARRAY_START"
+	TokenTypeArrayEnd           TokenType = "ARRAY_END"
+	TokenTypeComma              TokenType = "COMMA"
+	TokenTypeColon              TokenType = "COLON"
 	TokenTypeAnd                TokenType = "AND"
 	TokenTypeOr                 TokenType = "OR"
 	TokenTypePlus               TokenType = "PLUS"
@@ -77,6 +78,7 @@ func TokenGoTemplate(tok TokenType) string {
 type Token struct {
 	Type    TokenType // The type of token, indicating its role (e.g., operator, number, parenthesis)
 	Literal string    // The actual text that the token represents (e.g., "123", "+", "(")
+	Pos     int       // Byte offset of the first character of the token in the input
 }
 
 type Lexer struct {
@@ -84,10 +86,12 @@ type Lexer struct {
 	position     int  // Current position in input (points to current char)
 	readPosition int  // Current reading position in input (after current char)
 	ch           byte // Current char under examination
+	previous     TokenType
+	errors       []error
 }
 
 func NewLexer(input string) *Lexer {
-	l := &Lexer{input: input}
+	l := &Lexer{input: input, errors: []error{}}
 	l.readChar() // Initialize the first character
 	return l
 }
@@ -102,9 +106,48 @@ func (l *Lexer) readChar() {
 	l.readPosition += 1
 }
 
+// NextToken returns the next token of the input, or a token of type
+// TokenTypeEOF when the end of the input is reached.
 func (l *Lexer) NextToken() Token {
-	var tok Token
 	l.skipWhitespace()
+
+	pos := min(l.position, len(l.input))
+	tok := l.scanToken()
+	tok.Pos = pos
+	l.previous = tok.Type
+
+	return tok
+}
+
+// afterOperand reports whether the previous token ends an operand, in which
+// case a following '-' is a subtraction and not the sign of a number.
+func (l *Lexer) afterOperand() bool {
+	switch l.previous {
+	case TokenTypeInt, TokenTypeFloat, TokenTypeString, TokenTypeBool,
+		TokenTypeVariable, TokenTypeParenRight, TokenTypeArrayEnd:
+		return true
+	}
+	return false
+}
+
+// illegalToken records an error for the character at the current position and
+// returns it as an illegal token. The last byte of the character is left to be
+// consumed by the caller.
+func (l *Lexer) illegalToken() Token {
+	pos := l.position
+	_, size := utf8.DecodeRuneInString(l.input[pos:])
+	for i := 1; i < size; i++ {
+		l.readChar()
+	}
+
+	literal := l.input[pos : pos+size]
+	l.errors = append(l.errors, newErrorAt(CodeUnexpectedCharacter, pos, literal, "unexpected character %q at offset %d", literal, pos))
+
+	return Token{Type: TokenTypeIllegal, Literal: literal}
+}
+
+func (l *Lexer) scanToken() Token {
+	var tok Token
 
 	switch l.ch {
 	case '(':
@@ -114,13 +157,10 @@ func (l *Lexer) NextToken() Token {
 	case '+':
 		tok = newToken(TokenTypePlus, l.ch)
 	case '-':
-		tok = newToken(TokenTypeMinus, l.ch)
-
-		if isDigit(l.peekChar()) {
+		if isDigit(l.peekChar()) && !l.afterOperand() {
 			return l.readNumber(true)
-		} else {
-			tok = newToken(TokenTypeMinus, l.ch)
 		}
+		tok = newToken(TokenTypeMinus, l.ch)
 	case '*':
 		if l.peekChar() == '*' {
 			ch := l.ch
@@ -145,6 +185,8 @@ func (l *Lexer) NextToken() Token {
 		tok = newToken(TokenTypeModulo, l.ch)
 	case ',':
 		tok = newToken(TokenTypeComma, l.ch)
+	case ':':
+		tok = newToken(TokenTypeColon, l.ch)
 	case '[':
 		tok = newToken(TokenTypeArrayStart, l.ch)
 	case ']':
@@ -184,7 +226,7 @@ func (l *Lexer) NextToken() Token {
 			literal := string(ch) + string(l.ch)
 			tok = Token{Type: TokenTypeEqual, Literal: literal}
 		} else {
-			tok = newToken(TokenTypeIllegal, l.ch)
+			tok = l.illegalToken()
 		}
 	case '!':
 		if l.peekChar() == '=' {
@@ -193,13 +235,10 @@ func (l *Lexer) NextToken() Token {
 			literal := string(ch) + string(l.ch)
 			tok = Token{Type: TokenTypeNotEqual, Literal: literal}
 		} else {
-			tok = newToken(TokenTypeIllegal, l.ch)
+			tok = l.illegalToken()
 		}
-	case '"', '\'':
-		tok.Literal = l.readString()
-		tok.Type = TokenTypeString
-	case '`':
-		tok.Literal = l.readUntilBacktick()
+	case '"', '\'', '`':
+		tok = l.readString()
 	case '&':
 		if l.peekChar() == '&' {
 			ch := l.ch
@@ -207,7 +246,7 @@ func (l *Lexer) NextToken() Token {
 			literal := string(ch) + string(l.ch)
 			tok = Token{Type: TokenTypeAnd, Literal: literal}
 		} else {
-			tok = newToken(TokenTypeIllegal, l.ch)
+			tok = l.illegalToken()
 		}
 	case '|':
 		if l.peekChar() == '|' {
@@ -216,9 +255,14 @@ func (l *Lexer) NextToken() Token {
 			literal := string(ch) + string(l.ch)
 			tok = Token{Type: TokenTypeOr, Literal: literal}
 		} else {
-			tok = newToken(TokenTypeIllegal, l.ch)
+			tok = l.illegalToken()
 		}
 	case 0:
+		if l.position < len(l.input) {
+			// A NUL character in the input is not the end of the input.
+			tok = l.illegalToken()
+			break
+		}
 		tok.Type = TokenTypeEOF
 		tok.Literal = ""
 	default:
@@ -243,17 +287,19 @@ func (l *Lexer) NextToken() Token {
 			case identifierTypeBool:
 				tok.Type = TokenTypeBool
 				tok.Literal = identifier
+				return tok
 			default:
 				fmt.Println("Unknown identifier type")
 			}
 		} else if isDigit(l.ch) {
 			return l.readNumber(false)
 		} else {
-			tok = newToken(TokenTypeIllegal, l.ch)
+			tok = l.illegalToken()
 		}
 	}
 
 	l.readChar()
+
 	return tok
 }
 
@@ -271,6 +317,14 @@ func (l *Lexer) peekChar() byte {
 	}
 }
 
+func (l *Lexer) peek2Char() byte {
+	if l.readPosition+1 >= len(l.input) {
+		return 0
+	} else {
+		return l.input[l.readPosition+1]
+	}
+}
+
 func (l *Lexer) skipWhitespace() {
 	for l.ch == ' ' || l.ch == '\t' || l.ch == '\n' || l.ch == '\r' {
 		l.readChar()
@@ -285,22 +339,48 @@ func isLetter(ch byte) bool {
 	return ('a' <= ch && ch <= 'z') || ('A' <= ch && ch <= 'Z') || ch == '_'
 }
 
-func (l *Lexer) readNumber(isNegative bool) Token {
+func (l *Lexer) readNumber(allowNegative bool) Token {
 	position := l.position
+	isFloat := false
 
-	hasDecimal := false
-	for isDigit(l.ch) || (!hasDecimal && l.ch == '.') || (isNegative && l.ch == '-') {
-		if l.ch == '.' {
-			hasDecimal = true
-		}
+	if allowNegative && l.ch == '-' {
+		// Consume the negative sign
 		l.readChar()
 	}
 
-	if hasDecimal {
-		return Token{Type: TokenTypeFloat, Literal: l.input[position:l.position]}
+	l.skipDigits()
+
+	if l.ch == '.' {
+		isFloat = true
+		l.readChar()
+		l.skipDigits()
 	}
 
-	return Token{Type: TokenTypeInt, Literal: l.input[position:l.position]}
+	if l.ch == 'e' || l.ch == 'E' {
+		// Only an exponent when it is followed by digits, optionally signed.
+		next := l.peekChar()
+		signed := next == '+' || next == '-'
+		if isDigit(next) || (signed && isDigit(l.peek2Char())) {
+			isFloat = true
+			l.readChar()
+			if signed {
+				l.readChar()
+			}
+			l.skipDigits()
+		}
+	}
+
+	literal := l.input[position:l.position]
+	if isFloat {
+		return Token{Type: TokenTypeFloat, Literal: literal}
+	}
+	return Token{Type: TokenTypeInt, Literal: literal}
+}
+
+func (l *Lexer) skipDigits() {
+	for isDigit(l.ch) {
+		l.readChar()
+	}
 }
 
 type identifierType string
@@ -336,27 +416,19 @@ func (l *Lexer) readIdentifier() (string, identifierType) {
 	return ident, returnType
 }
 
-// Helper function to read string literals surrounded by double quotes
-func (l *Lexer) readString() string {
-	position := l.position + 1 // Start after the initial double quote
+// readString reads a string literal up to the quote character it was opened with.
+// The closing quote is left to be consumed by the caller.
+func (l *Lexer) readString() Token {
+	quote := l.ch
+	start := l.position // Position of the opening quote
 	for {
 		l.readChar()
-		if l.ch == '"' || l.ch == 0 {
-			break
+		if l.position >= len(l.input) {
+			l.errors = append(l.errors, newErrorAt(CodeUnterminatedString, start, "", "unterminated string at offset %d", start))
+			return Token{Type: TokenTypeIllegal, Literal: l.input[start:]}
+		}
+		if l.ch == quote {
+			return Token{Type: TokenTypeString, Literal: l.input[start+1 : l.position]}
 		}
 	}
-	return l.input[position:l.position]
-}
-
-func (l *Lexer) readUntilBacktick() string {
-	position := l.position + 1 // Start after the initial backtick
-	for {
-		if l.peekChar() == '`' {
-			l.readChar()
-			break
-		}
-		l.readChar()
-	}
-	l.readChar()
-	return l.input[position:l.position]
 }

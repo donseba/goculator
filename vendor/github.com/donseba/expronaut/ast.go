@@ -3,6 +3,7 @@ package expronaut
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -53,15 +54,35 @@ func (n *FloatLiteralNode) String() string {
 // GoTemplate returns the Go template representation of the number literal.
 func (n *FloatLiteralNode) GoTemplate() string { return fmt.Sprintf("%f", n.Value) }
 
+// invalidNode is the result of parsing an invalid expression.
+type invalidNode struct {
+	err error
+}
+
+// Evaluate returns the error found while parsing.
+func (n *invalidNode) Evaluate(ctx context.Context) (any, error) { return nil, n.err }
+
+// GoTemplate returns an empty string, there is no representation for an invalid expression.
+func (n *invalidNode) GoTemplate() string { return "" }
+
+func (n *invalidNode) String() string { return fmt.Sprintf("invalid expression: %v", n.err) }
+
 // BinaryOperationNode represents a binary operation (e.g., addition, subtraction) in the AST.
 type BinaryOperationNode struct {
 	Left     ASTNode   // The left operand
 	Operator TokenType // The operator
 	Right    ASTNode   // The right operand
+
+	token Token // The operator in the expression
 }
 
 // Evaluate computes the value of the binary operation.
 func (n *BinaryOperationNode) Evaluate(ctx context.Context) (any, error) {
+	result, err := n.evaluate(ctx)
+	return result, locate(err, n.token)
+}
+
+func (n *BinaryOperationNode) evaluate(ctx context.Context) (any, error) {
 	leftEval, err := n.Left.Evaluate(ctx)
 	if err != nil {
 		return nil, err
@@ -110,24 +131,39 @@ func (n *BinaryOperationNode) Evaluate(ctx context.Context) (any, error) {
 			if right, ok := rightEval.(time.Time); ok {
 				return applyTimeComparison(left, right, n.Operator), nil
 			}
+		} else if left, ok := leftEval.(bool); ok {
+			if right, ok := rightEval.(bool); ok {
+				switch n.Operator {
+				case TokenTypeEqual:
+					return left == right, nil
+				case TokenTypeNotEqual:
+					return left != right, nil
+				}
+			}
 		}
 	case TokenTypeLeftShift:
 		if left, ok := leftEval.(int); ok {
 			if right, ok := rightEval.(int); ok {
+				if right < 0 {
+					return nil, newError(CodeArgumentValue, "negative shift count: %d", right)
+				}
 				return left << right, nil
 			}
 		}
 	case TokenTypeRightShift:
 		if left, ok := leftEval.(int); ok {
 			if right, ok := rightEval.(int); ok {
+				if right < 0 {
+					return nil, newError(CodeArgumentValue, "negative shift count: %d", right)
+				}
 				return left >> right, nil
 			}
 		}
 	default:
-		return nil, fmt.Errorf("unknown or unsupported operator: %v", n.Operator)
+		return nil, newError(CodeArgumentType, "unknown or unsupported operator: %v", n.Operator)
 	}
 
-	return nil, fmt.Errorf(fmt.Sprintf("type mismatch or operation not applicable (%T(%v), %s, %T(%v))", leftEval, leftEval, n.Operator, rightEval, rightEval))
+	return nil, newError(CodeArgumentType, "type mismatch or operation not applicable (%T(%v), %s, %T(%v))", leftEval, leftEval, n.Operator, rightEval, rightEval)
 }
 
 func (n *BinaryOperationNode) String() string {
@@ -164,7 +200,12 @@ func (n *StringLiteralNode) Evaluate(ctx context.Context) (any, error) {
 }
 
 // GoTemplate returns the Go template representation of the string literal.
-func (n *StringLiteralNode) GoTemplate() string { return fmt.Sprintf(`"%s"`, n.Value) }
+func (n *StringLiteralNode) GoTemplate() string {
+	if strings.ContainsAny(n.Value, "\"\n") {
+		return strconv.Quote(n.Value)
+	}
+	return fmt.Sprintf(`"%s"`, n.Value)
+}
 
 func (n *StringLiteralNode) String() string {
 	return n.Value
@@ -173,6 +214,8 @@ func (n *StringLiteralNode) String() string {
 // VariableNode represents a variable in the AST.
 type VariableNode struct {
 	Name string
+
+	token Token
 }
 
 // Evaluate computes the value of the variable.
@@ -180,13 +223,17 @@ func (n *VariableNode) Evaluate(ctx context.Context) (any, error) {
 	// Assuming env is a map passed to Evaluate containing variable values.
 	value, exists := n.lookup(ctx, n.Name)
 	if !exists {
-		return nil, fmt.Errorf("variable %s not defined", n.Name)
+		return nil, locate(newError(CodeUnknownVariable, "variable %s not defined", n.Name), n.token)
 	}
 	return value, nil
 }
 
 // GoTemplate returns the Go template representation of the variable.
 func (n *VariableNode) lookup(ctx context.Context, name string) (any, bool) {
+	if ctx == nil {
+		return nil, false
+	}
+
 	vars, ok := ctx.Value(ContextKey).(map[string]any)
 	if !ok {
 		return nil, false
@@ -195,7 +242,8 @@ func (n *VariableNode) lookup(ctx context.Context, name string) (any, bool) {
 	// Split the name into parts
 	parts := strings.Split(name, ".")
 	if len(parts) == 1 {
-		return vars[parts[0]], true
+		value, exists := vars[parts[0]]
+		return value, exists
 	}
 
 	// Traverse the parts to find the value
@@ -234,6 +282,8 @@ type LogicalOperationNode struct {
 	Left     ASTNode
 	Operator TokenType
 	Right    ASTNode
+
+	token Token
 }
 
 // Evaluate computes the value of the logical operation.
@@ -250,7 +300,7 @@ func (n *LogicalOperationNode) Evaluate(ctx context.Context) (any, error) {
 	leftBool, okLeft := leftEval.(bool)
 	rightBool, okRight := rightEval.(bool)
 	if !okLeft || !okRight {
-		return nil, fmt.Errorf("operands for logical operation must be boolean")
+		return nil, locate(newError(CodeNotBoolean, "operands for logical operation must be boolean"), n.token)
 	}
 
 	switch n.Operator {
@@ -259,7 +309,7 @@ func (n *LogicalOperationNode) Evaluate(ctx context.Context) (any, error) {
 	case TokenTypeOr:
 		return leftBool || rightBool, nil
 	default:
-		return nil, fmt.Errorf("unknown logical operator: %v", n.Operator)
+		return nil, newError(CodeArgumentType, "unknown logical operator: %v", n.Operator)
 	}
 }
 
@@ -298,9 +348,24 @@ func (n *BooleanLiteralNode) GoTemplate() string {
 type FunctionCallNode struct {
 	FunctionName string
 	Arguments    []ASTNode
+
+	token Token
 }
 
 func (n *FunctionCallNode) Evaluate(ctx context.Context) (any, error) {
+	result, err := n.evaluate(ctx)
+	return result, locate(err, n.token)
+}
+
+func (n *FunctionCallNode) evaluate(ctx context.Context) (any, error) {
+	f, ok := BuiltinFunctions[n.FunctionName]
+	if !ok {
+		if n.FunctionName == "if" {
+			return n.evaluateIf(ctx)
+		}
+		return nil, newError(CodeUnknownFunction, "unknown function: %s", n.FunctionName)
+	}
+
 	args := make([]any, len(n.Arguments))
 	for i, arg := range n.Arguments {
 		val, err := arg.Evaluate(ctx)
@@ -310,12 +375,30 @@ func (n *FunctionCallNode) Evaluate(ctx context.Context) (any, error) {
 		args[i] = val
 	}
 
-	f, ok := BuiltinFunctions[n.FunctionName]
-	if ok {
-		return f(ctx, args...)
+	return f(ctx, args...)
+}
+
+// evaluateIf evaluates if(condition, then, else). It is not a builtin function,
+// because only the chosen value may be evaluated: if(x == 0, 0, 10 / x).
+func (n *FunctionCallNode) evaluateIf(ctx context.Context) (any, error) {
+	if len(n.Arguments) != 3 {
+		return nil, newError(CodeArgumentCount, "if function expects exactly three arguments: a condition and two values")
 	}
 
-	return nil, fmt.Errorf("unknown function: %s", n.FunctionName)
+	condition, err := n.Arguments[0].Evaluate(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	isTrue, ok := condition.(bool)
+	if !ok {
+		return nil, newError(CodeNotBoolean, "if function expects a boolean condition, got %T", condition)
+	}
+
+	if isTrue {
+		return n.Arguments[1].Evaluate(ctx)
+	}
+	return n.Arguments[2].Evaluate(ctx)
 }
 
 func (n *FunctionCallNode) String() string {

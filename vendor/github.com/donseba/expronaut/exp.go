@@ -3,9 +3,10 @@ package expronaut
 import (
 	"context"
 	"errors"
-	"fmt"
 )
 
+// ToGoTemplate converts the expression to its Go template representation.
+// It returns an empty string when the expression is invalid.
 func ToGoTemplate(comparison string) string {
 	lexer := NewLexer(comparison)
 	p := NewParser(lexer)
@@ -34,7 +35,7 @@ func EvaluateBool(ctx context.Context, comparison string) (bool, error) {
 
 	b, ok := ev.(bool)
 	if !ok {
-		return false, fmt.Errorf("non-boolean result")
+		return false, newError(CodeNotBoolean, "non-boolean result")
 	}
 
 	return b, nil

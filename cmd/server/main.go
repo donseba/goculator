@@ -9,6 +9,7 @@ import (
 	"log"
 	"math/rand"
 	"net/http"
+	"strconv"
 	"time"
 )
 
@@ -73,7 +74,16 @@ func (a *App) Calc(w http.ResponseWriter, r *http.Request) {
 
 	h.TriggerInfo(fmt.Sprintf("calculation took %d us", calcTime))
 
-	_, _ = h.Write([]byte(html.EscapeString(fmt.Sprint(out))))
+	_, _ = h.Write([]byte(html.EscapeString(formatResult(out))))
+}
+
+// formatResult rounds floats to 15 significant digits, which hides rounding
+// errors such as 0.1 + 0.2 = 0.30000000000000004.
+func formatResult(out any) string {
+	if f, ok := out.(float64); ok {
+		return strconv.FormatFloat(f, 'g', 15, 64)
+	}
+	return fmt.Sprint(out)
 }
 
 func (a *App) SSE(w http.ResponseWriter, r *http.Request) {

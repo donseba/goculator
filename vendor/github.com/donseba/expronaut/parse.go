@@ -275,8 +275,11 @@ func (p *Parser) failNumber(tok Token) ASTNode {
 
 // describe returns a description of a token for use in error messages.
 func describe(tok Token) string {
-	if tok.Type == TokenTypeEOF {
+	switch tok.Type {
+	case TokenTypeEOF:
 		return "end of expression"
+	case TokenTypeNewline:
+		return "end of line"
 	}
 	return fmt.Sprintf("%q at offset %d", tok.Literal, tok.Pos)
 }
@@ -290,6 +293,10 @@ var brackets = map[TokenType]string{
 
 // consume expects the next token to be of a given type and consumes it, or records an error.
 func (p *Parser) consume(tokenType TokenType, message string) {
+	if p.check(TokenTypeAssign) {
+		p.failAssign()
+		return
+	}
 	if !p.match(tokenType) {
 		p.fail(newErrorAt(CodeMissingBracket, p.peek().Pos, brackets[tokenType], "%s, got %s", message, describe(p.peek())))
 	}

@@ -158,6 +158,15 @@ func flatten(args []any) []any {
 	return values
 }
 
+// toArray returns the values as an array that all functions accept.
+func toArray[T any](values []T) []any {
+	array := make([]any, len(values))
+	for i, value := range values {
+		array[i] = value
+	}
+	return array
+}
+
 var errDivisionByZero = newError(CodeDivisionByZero, "division by zero")
 
 func toFloat(v any) (float64, bool) {
@@ -1430,13 +1439,13 @@ func (bif bif) Sort(ctx context.Context, args ...any) (any, error) {
 		switch len(arg) {
 		case len(ints):
 			sort.Ints(ints)
-			return ints, nil
+			return toArray(ints), nil
 		case len(floats):
 			sort.Float64s(floats)
-			return floats, nil
+			return toArray(floats), nil
 		case len(strings):
 			sort.Strings(strings)
-			return strings, nil
+			return toArray(strings), nil
 		}
 		return nil, newError(CodeArgumentType, "sort function expects an array of only numbers or only strings")
 	default:

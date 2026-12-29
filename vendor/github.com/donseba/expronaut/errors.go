@@ -20,6 +20,7 @@ const (
 	CodeInvalidRange        ErrorCode = "invalid_range"       // Detail is the range
 	CodeRangeTooLarge       ErrorCode = "range_too_large"     // Detail is the range
 	CodeTooDeep             ErrorCode = "too_deep"
+	CodeInvalidAssignment   ErrorCode = "invalid_assignment" // Detail is the = or the name that can not be assigned
 
 	// Errors while evaluating an expression. Unless stated otherwise,
 	// Detail is the function or operator that failed.
@@ -31,14 +32,17 @@ const (
 	CodeArgumentValue   ErrorCode = "argument_value"
 	CodeNotEnoughValues ErrorCode = "not_enough_values" // a list has too few values, such as the mean of nothing
 	CodeNotBoolean      ErrorCode = "not_boolean"
+	CodeValueTooLarge   ErrorCode = "value_too_large" // Detail is the variable
 )
 
 // Error is an error in an expression. Use errors.As to get it from the error
-// returned by Evaluate. Errors of custom functions are returned as they are.
+// returned by Evaluate or Run. Errors of custom functions are returned as they are,
+// Run only adds the line to them.
 type Error struct {
 	Code   ErrorCode
 	Detail string // The part of the expression it is about, can be empty
-	Offset int    // Byte offset in the expression, -1 when it is not known
+	Offset int    // Byte offset in the expression or script, -1 when it is not known
+	Line   int    // Line in the script, starting at 1. Always 0 for a single expression
 
 	err error
 }

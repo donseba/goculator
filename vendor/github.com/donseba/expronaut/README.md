@@ -334,6 +334,23 @@ With Expronaut, embark on a voyage where logic seamlessly melds with magic, craf
 
 Let your curiosity be your compass as you navigate through the wonders of Expronaut. Here, in the confluence of practicality and imagination, your Go projects will find their wings. The quest begins now.
 
+## Scripts of several lines
+`Run` evaluates several lines and returns the value of the last one. A line can set a variable for the lines below it, and a `#` starts a comment.
+```go
+out, err := expronaut.Run(context.Background(), `
+# the price of the groceries
+price = 12.50
+amount = 3
+total = price * amount
+if(total > 30, total * 0.9, total)
+`) // 33.75
+```
+- An expression can continue on the next line inside brackets or after an operator.
+- Variables passed with `SetVariables` can be used and replaced. Your own map is not changed.
+- `=` sets a variable, `==` compares. A name with a dot, such as `order.total`, can be read but not set.
+- The expressions inside `map` and `filter` only see their own variables, not those of the script.
+- There are no loops, so a script runs every line at most once. A variable can hold at most 1,000,000 characters or values, and a cancelled context stops the script before the next line.
+
 ## Ranges of cells
 `A1:B3` is the array of the variables `A1`, `B1`, `A2`, `B2`, `A3` and `B3`, for use in functions such as `sum`, `mean`, `median`, `min` and `max`. Cells that are not defined or `nil` are left out. A range has at most 100,000 cells.
 ```go
@@ -351,7 +368,9 @@ if errors.As(err, &e) && e.Code == expronaut.CodeUnknownVariable {
 	fmt.Println(e.Detail, e.Offset) // total 5
 }
 ```
-All codes are listed in [errors.go](errors.go). Errors of custom functions are returned as they are.
+Errors from `Run` also have the `Line` they are on, and start with it: `line 3: variable total not defined`.
+
+All codes are listed in [errors.go](errors.go). Errors of custom functions are returned as they are, `Run` only adds the line to them.
 
 ## Custom functions
 Add your own functions with `RegisterFunction`, for example to call an external service:

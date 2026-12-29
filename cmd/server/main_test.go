@@ -23,6 +23,7 @@ func TestFormatResult(t *testing.T) {
 		{`9007199254740993`, `9007199254740993`},
 		{`"text"`, `text`},
 		{`1 < 2`, `true`},
+		{`max(sort(int[3, 1, 2]))`, `3`},
 	}
 
 	for _, tt := range tests {

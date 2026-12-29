@@ -40,6 +40,8 @@ const (
 	TokenTypeExponent           TokenType = "EXPONENT"
 	TokenTypeLeftShift          TokenType = "LEFT_SHIFT"
 	TokenTypeRightShift         TokenType = "RIGHT_SHIFT"
+	TokenTypeAssign             TokenType = "ASSIGN"  // only in scripts
+	TokenTypeNewline            TokenType = "NEWLINE" // only in scripts, ends a statement
 )
 
 func TokenGoTemplate(tok TokenType) string {
@@ -88,6 +90,10 @@ type Lexer struct {
 	ch           byte // Current char under examination
 	previous     TokenType
 	errors       []error
+
+	script bool // Read a script: lines, assignments and comments
+	depth  int  // Number of open brackets, a line does not end inside them
+	end    int  // End of the previous token
 }
 
 func NewLexer(input string) *Lexer {
@@ -114,7 +120,18 @@ func (l *Lexer) NextToken() Token {
 	pos := min(l.position, len(l.input))
 	tok := l.scanToken()
 	tok.Pos = pos
+	if l.script && tok.Type == TokenTypeEOF {
+		tok.Pos = l.end // report a missing value on the line it is missing from
+	}
 	l.previous = tok.Type
+	l.end = min(l.position, len(l.input))
+
+	switch tok.Type {
+	case TokenTypeParenLeft, TokenTypeArrayStart:
+		l.depth++
+	case TokenTypeParenRight, TokenTypeArrayEnd:
+		l.depth = max(l.depth-1, 0)
+	}
 
 	return tok
 }
@@ -225,6 +242,8 @@ func (l *Lexer) scanToken() Token {
 			l.readChar()
 			literal := string(ch) + string(l.ch)
 			tok = Token{Type: TokenTypeEqual, Literal: literal}
+		} else if l.script {
+			tok = newToken(TokenTypeAssign, l.ch)
 		} else {
 			tok = l.illegalToken()
 		}
@@ -237,6 +256,8 @@ func (l *Lexer) scanToken() Token {
 		} else {
 			tok = l.illegalToken()
 		}
+	case '\n':
+		tok.Type = TokenTypeNewline // other newlines are skipped as whitespace
 	case '"', '\'', '`':
 		tok = l.readString()
 	case '&':
@@ -326,9 +347,26 @@ func (l *Lexer) peek2Char() byte {
 }
 
 func (l *Lexer) skipWhitespace() {
-	for l.ch == ' ' || l.ch == '\t' || l.ch == '\n' || l.ch == '\r' {
-		l.readChar()
+	for {
+		switch {
+		case l.ch == '\n' && l.endsStatement():
+			return
+		case l.ch == ' ' || l.ch == '\t' || l.ch == '\n' || l.ch == '\r':
+			l.readChar()
+		case l.ch == '#' && l.script:
+			for l.ch != '\n' && l.position < len(l.input) {
+				l.readChar()
+			}
+		default:
+			return
+		}
 	}
+}
+
+// endsStatement reports whether a newline at the current position ends a
+// statement. It does not inside brackets or after an operator.
+func (l *Lexer) endsStatement() bool {
+	return l.script && l.depth == 0 && (l.afterOperand() || l.previous == TokenTypeAssign)
 }
 
 func isDigit(ch byte) bool {
